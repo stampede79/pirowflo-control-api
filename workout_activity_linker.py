@@ -1,14 +1,29 @@
-from sqlalchemy import select
-
 from database.engine import SessionLocal
 from database.models import (
     Workout,
     WorkoutActivityLink,
+    WorkoutExecutionIntent,
 )
 from database.repositories.activity_repository import (
     ActivityRepository,
 )
 from datetime import date, timedelta
+
+from sqlalchemy import select, text
+
+from workout_execution_linker import (
+    reserved_activity_ids,
+)
+
+from workout_execution_service import (
+    ACTIVE_STATUSES,
+    utc_now,
+)
+
+from workout_execution_linker import (
+    candidate_activities,
+    reserved_activity_ids,
+)
 
 
 def link_workout_to_activity(
@@ -16,31 +31,53 @@ def link_workout_to_activity(
     endurain_activity_id: int,
 ) -> dict:
     with SessionLocal() as session:
+        session.execute(text("BEGIN IMMEDIATE"))
+
         workout = session.get(
             Workout,
             workout_id,
         )
 
         if workout is None:
-            raise ValueError(
-                "Workout not found"
-            )
+            raise ValueError("Workout not found")
 
-        activity_repository = (
-            ActivityRepository(session)
+        activity_repository = ActivityRepository(
+            session
         )
 
-        activity = (
-            activity_repository
-            .get_by_endurain_id(
-                endurain_activity_id
-            )
+        activity = activity_repository.get_by_endurain_id(
+            endurain_activity_id
         )
 
         if activity is None:
-            raise ValueError(
-                "Activity not found"
+            raise ValueError("Activity not found")
+
+        now = utc_now()
+
+        active_intents = session.scalars(
+            select(WorkoutExecutionIntent).where(
+                WorkoutExecutionIntent.status.in_(
+                    ACTIVE_STATUSES
+                ),
+                WorkoutExecutionIntent.expires_at > now,
             )
+        ).all()
+
+        for intent in active_intents:
+            if intent.workout_id == workout.id:
+                continue
+
+            candidates = candidate_activities(
+                session, intent, now
+            )
+
+            if any(
+                candidate.id == activity.id
+                for candidate in candidates
+            ):
+                raise ValueError(
+                    "Activity reserved for another workout"
+                )
 
         existing_workout_link = session.scalar(
             select(WorkoutActivityLink)
@@ -79,6 +116,14 @@ def link_workout_to_activity(
 
         workout.status = "completed"
 
+        for intent in active_intents:
+            if intent.workout_id != workout.id:
+                continue
+
+            intent.activity_id = activity.id
+            intent.status = "linked"
+            intent.updated_at = now
+
         session.commit()
 
         return {
@@ -97,6 +142,25 @@ def link_open_workouts() -> dict:
     missed = []
 
     with SessionLocal() as session:
+        session.execute(text("BEGIN IMMEDIATE"))
+        now = utc_now()
+
+        reserved_ids = reserved_activity_ids(
+            session, now
+        )
+
+        reserved_workout_ids = set(
+            session.scalars(
+                select(
+                    WorkoutExecutionIntent.workout_id
+                ).where(
+                    WorkoutExecutionIntent.status.in_(
+                        ACTIVE_STATUSES
+                    ),
+                    WorkoutExecutionIntent.expires_at > now,
+                )
+            ).all()
+        )
         activity_repository = (
             ActivityRepository(session)
         )
@@ -121,6 +185,8 @@ def link_open_workouts() -> dict:
         )
 
         for workout in workouts:
+            if workout.id in reserved_workout_ids:
+                continue
             existing_link = session.scalar(
                 select(WorkoutActivityLink)
                 .where(
@@ -143,7 +209,22 @@ def link_open_workouts() -> dict:
                 for activity in activities
                 if activity.id
                 not in already_linked_activity_ids
+                and activity.id not in reserved_ids
             ]
+
+            if not candidates and any(
+                activity.id in reserved_ids
+                and activity.id not in already_linked_activity_ids
+                for activity in activities
+            ):
+                unmatched.append(
+                    {
+                        "workout_id": workout.id,
+                        "date": workout.scheduled_date,
+                        "name": workout.name,
+                    }
+                )
+                continue
 
             if not candidates:
                 missed_before = date.today() - timedelta(days=1)

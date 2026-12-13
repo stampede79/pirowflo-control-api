@@ -21,6 +21,11 @@ from monthly_plan_recheck import (
     create_plan_reassessment_recommendation,
 )
 
+from review_finalization import (
+    finalize_weekly_review,
+    finalize_monthly_review,
+)
+
 
 from weekly_review_generator import (
     generate_weekly_review,
@@ -102,10 +107,12 @@ def ensure_completed_weekly_reviews(
             f"{week_year}-W{iso_week:02d}",
         )
 
-        generate_weekly_review(
+        weekly_review = generate_weekly_review(
             week_year,
             iso_week,
         )
+
+        finalize_weekly_review(weekly_review.id)
 
     return True
 
@@ -183,6 +190,8 @@ def finalize_previous_month(
         year,
         month,
     )
+
+    finalize_monthly_review(review.id)
 
     target_year, target_month = (
         next_month_from_year_month(

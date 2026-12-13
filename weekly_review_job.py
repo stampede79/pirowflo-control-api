@@ -1,5 +1,7 @@
 from datetime import date, timedelta
 
+from review_finalization import finalize_weekly_review
+
 from weekly_review_generator import (
     build_weekly_review_input,
     generate_weekly_review,
@@ -99,6 +101,8 @@ def main() -> int:
             year,
             iso_week,
         )
+
+        finalize_weekly_review(review.id)
 
         print("Review ID:", review.id)
         print(

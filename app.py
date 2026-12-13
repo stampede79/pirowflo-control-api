@@ -27,7 +27,7 @@ from database.models import (
     AvailabilityPeriod,
     WorkoutActivityLink,
 )
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pydantic import BaseModel
 from workout_replanning_apply import (
     apply_replanning_recommendation,
@@ -45,6 +45,22 @@ from stream_signal_quality import (
 )
 from workout_analyzer import (
     PROMPT_VERSION as WORKOUT_ANALYSIS_PROMPT_VERSION,
+)
+
+from weekly_review_generator import (
+    build_weekly_review_input,
+    _input_fingerprint as weekly_fingerprint,
+)
+
+from monthly_review_generator import (
+    build_monthly_review_input,
+    _input_fingerprint as monthly_fingerprint,
+)
+
+from workout_execution_service import (
+    start_execution,
+    finish_execution,
+    cancel_execution,
 )
 
 app = FastAPI(
@@ -273,6 +289,40 @@ def get_smartrow_adapter_status():
         pass
 
     return result
+
+def weekly_review_finalized(review, now):
+    week_start = datetime.fromisocalendar(
+        review.year,
+        review.iso_week,
+        1,
+    )
+
+    finalize_at = (
+        week_start
+        + timedelta(days=7, hours=6, minutes=32)
+    )
+
+    return now >= finalize_at
+
+
+def monthly_review_finalized(review, now):
+    if review.month == 12:
+        year = review.year + 1
+        month = 1
+    else:
+        year = review.year
+        month = review.month + 1
+
+    finalize_at = datetime(
+        year,
+        month,
+        2,
+        6,
+        45,
+    )
+
+    return now >= finalize_at
+
 
 def get_ant_status():
     result = {
@@ -527,6 +577,74 @@ def status(x_api_key: str = Header(...)):
             "ant": get_ant_status(),
         },
     }
+
+def _execution_http_error(exc: ValueError) -> HTTPException:
+    message = str(exc)
+
+    status_code = (
+        404
+        if message in {
+            "Workout not found",
+            "Execution not found",
+        }
+        else 409
+    )
+
+    return HTTPException(
+        status_code=status_code,
+        detail=message,
+    )
+
+
+@app.post(
+    "/api/workouts/{workout_id}/execution/start"
+)
+def start_workout_execution(
+    workout_id: int,
+    x_api_key: str = Header(...),
+):
+    require_api_key(x_api_key)
+
+    try:
+        return start_execution(workout_id)
+
+    except ValueError as exc:
+        raise _execution_http_error(exc) from exc
+
+
+@app.post(
+    "/api/workout-executions/{execution_id}/finish"
+)
+def finish_workout_execution(
+    execution_id: int,
+    x_api_key: str = Header(...),
+):
+    require_api_key(x_api_key)
+
+    try:
+        return finish_execution(execution_id)
+
+    except ValueError as exc:
+        raise _execution_http_error(exc) from exc
+
+
+@app.post(
+    "/api/workout-executions/{execution_id}/cancel"
+)
+def cancel_workout_execution(
+    execution_id: int,
+    x_api_key: str = Header(...),
+):
+    require_api_key(x_api_key)
+
+    try:
+        return cancel_execution(execution_id)
+
+    except ValueError as exc:
+        raise _execution_http_error(exc) from exc
+
+
+
 
 @app.post(
     "/api/workouts/{workout_id}/activity-link"
@@ -1172,6 +1290,28 @@ def coach_overview(
         pending_recommendations = []
 
         for recommendation in pending_rows:
+            # Veraltete Pre-Workout-Empfehlungen
+            # nicht mehr als offen anzeigen.
+            if recommendation.type == "pre_workout_advice":
+                if recommendation.workout_id is None:
+                    continue
+
+                workout = session.get(
+                    Workout,
+                    recommendation.workout_id,
+                )
+
+                if workout is None:
+                    continue
+
+                if workout.status != "planned":
+                    continue
+
+                # Empfehlungen fuer vergangene Termine
+                # nicht mehr als aktuell anzeigen.
+                if workout.scheduled_date < date.today():
+                    continue
+
             try:
                 payload = json.loads(
                     recommendation.payload_json
@@ -1191,31 +1331,63 @@ def coach_overview(
                 }
             )
 
-        weekly_review = session.scalar(
+        now = datetime.now()
+
+        weekly_candidates = session.scalars(
             select(WeeklyReview)
             .where(
-                WeeklyReview.input_fingerprint
-                != ""
+                WeeklyReview.is_finalized.is_(True),
+                WeeklyReview.input_fingerprint != "",
             )
             .order_by(
                 WeeklyReview.year.desc(),
                 WeeklyReview.iso_week.desc(),
                 WeeklyReview.created_at.desc(),
             )
-        )
+        ).all()
 
-        monthly_review = session.scalar(
+        weekly_review = None
+
+        for review in weekly_candidates:
+            if not weekly_review_finalized(review, now):
+                continue
+
+            context = build_weekly_review_input(
+                review.year,
+                review.iso_week,
+            )
+
+            if review.input_fingerprint == weekly_fingerprint(context):
+                weekly_review = review
+                break
+
+        monthly_candidates = session.scalars(
             select(MonthlyReview)
             .where(
-                MonthlyReview.input_fingerprint
-                != ""
+                MonthlyReview.is_finalized.is_(True),
+                MonthlyReview.input_fingerprint != "",
             )
             .order_by(
                 MonthlyReview.year.desc(),
                 MonthlyReview.month.desc(),
                 MonthlyReview.created_at.desc(),
             )
-        )
+        ).all()
+
+        monthly_review = None
+
+        for review in monthly_candidates:
+            if not monthly_review_finalized(review, now):
+                continue
+
+            context = build_monthly_review_input(
+                review.year,
+                review.month,
+            )
+
+            if review.input_fingerprint == monthly_fingerprint(context):
+                monthly_review = review
+                break
 
         latest_analysis = session.execute(
             select(

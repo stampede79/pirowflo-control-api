@@ -24,6 +24,14 @@ from calendar_recommendation_sync import (
 from weekly_review_generator import (
     generate_weekly_review,
 )
+from pre_workout_advisor import (
+    generate_next_pre_workout_advice,
+)
+from review_recheck import recheck_finalized_reviews
+
+from workout_execution_linker import (
+    resolve_execution_intents,
+)
 
 
 SYNC_LOOKBACK_DAYS = 14
@@ -145,7 +153,36 @@ def run_pipeline() -> dict:
         )
 
     print()
-    print("2. Workouts zuordnen")
+    print("2a. Explizite Trainingsausführungen zuordnen")
+
+    execution_result = resolve_execution_intents()
+
+    for key in (
+        "linked",
+        "waiting",
+        "ambiguous",
+        "conflicts",
+    ):
+        print(
+            f"   {key}:",
+            len(execution_result[key]),
+        )
+
+    print(
+        "   expired:",
+        execution_result["expired"],
+    )
+
+    for item in execution_result["linked"]:
+        print(
+            "   + Workout #"
+            f"{item['workout_id']}"
+            " -> Endurain #"
+            f"{item['endurain_activity_id']}"
+        )
+
+    print()
+    print("2b. Reguläre Workouts zuordnen")
 
     link_result = link_open_workouts()
 
@@ -280,7 +317,79 @@ def run_pipeline() -> dict:
         "ja" if weekly_created else "nein",
     )
 
-    print("5. Kalenderkonflikte prüfen")
+    print()
+    print("4a. Abgeschlossene Reviews prüfen")
+
+    review_recheck = recheck_finalized_reviews()
+
+    print(
+        "   Weekly aktualisiert:",
+        review_recheck["weekly_updated"],
+    )
+
+    print(
+        "   Monthly aktualisiert:",
+        review_recheck["monthly_updated"],
+    )
+
+    if review_recheck["errors"]:
+        print("   Recheck-Fehler:")
+
+        for error in review_recheck["errors"]:
+            print("   !", error)
+
+    openai_calls += review_recheck["openai_calls"]
+
+    print(
+        "   OpenAI-Aufrufe durch Recheck:",
+        review_recheck["openai_calls"],
+    )
+
+    print()
+    print("5. Pre-Workout Coach")
+
+    pre_workout_advice, advice_created = (
+        generate_next_pre_workout_advice(
+            today=now.date(),
+        )
+    )
+
+    if pre_workout_advice is None:
+        print(
+            "   Kein Workout im "
+            "Beratungsfenster."
+        )
+    else:
+        print(
+            "   Advice #",
+            pre_workout_advice.id,
+            sep="",
+        )
+
+        print(
+            "   Workout #",
+            pre_workout_advice.workout_id,
+            sep="",
+        )
+
+        print(
+            "   Hinweis:",
+            pre_workout_advice.reason,
+        )
+
+        print(
+            "   Neu erzeugt:",
+            (
+                "ja"
+                if advice_created
+                else "nein"
+            ),
+        )
+
+        if advice_created:
+            openai_calls += 1
+
+    print("6. Kalenderkonflikte prüfen")
 
     calendar_start = now.date()
 
@@ -350,9 +459,22 @@ def run_pipeline() -> dict:
     return {
         "sync": sync_result,
         "links": link_result,
+        "executions": execution_result,
         "analyses": analyses,
         "calendar": calendar_result,
         "openai_calls": openai_calls,
+        "pre_workout_advice": (
+            {
+                "id":
+                    pre_workout_advice.id,
+                "workout_id":
+                    pre_workout_advice.workout_id,
+                "created":
+                    advice_created,
+            }
+            if pre_workout_advice is not None
+            else None
+        ),
     }
 
 

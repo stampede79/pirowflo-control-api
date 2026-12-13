@@ -343,6 +343,64 @@ class WorkoutActivityLink(Base):
         ),
     )
 
+class WorkoutExecutionIntent(Base):
+    __tablename__ = "workout_execution_intents"
+
+    id: Mapped[int] = mapped_column(
+        Integer,
+        primary_key=True,
+    )
+
+    workout_id: Mapped[int] = mapped_column(
+        ForeignKey("workouts.id"),
+        nullable=False,
+        index=True,
+    )
+
+    activity_id: Mapped[int | None] = mapped_column(
+        ForeignKey("activities.id"),
+        index=True,
+    )
+
+    status: Mapped[str] = mapped_column(
+        String(30),
+        nullable=False,
+        default="started",
+        index=True,
+    )
+
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        nullable=False,
+    )
+
+    finished_at: Mapped[datetime | None] = mapped_column(
+        DateTime,
+    )
+
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        nullable=False,
+        index=True,
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        nullable=False,
+        default=datetime.now,
+    )
+
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        nullable=False,
+        default=datetime.now,
+        onupdate=datetime.now,
+    )
+
+    workout: Mapped[Workout] = relationship()
+
+    activity: Mapped[Activity | None] = relationship()
+
 
 class WorkoutAnalysis(Base):
     __tablename__ = "workout_analyses"
@@ -485,6 +543,18 @@ class WeeklyReview(Base):
         default="",
     )
 
+    is_finalized: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default="0",
+    )
+
+    finalized_at: Mapped[datetime | None] = mapped_column(
+        DateTime,
+        nullable=True,
+    )
+
     created_at: Mapped[datetime] = mapped_column(
         DateTime,
         nullable=False,
@@ -550,6 +620,18 @@ class MonthlyReview(Base):
         String(64),
         nullable=False,
         default="",
+    )
+
+    is_finalized: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default="0",
+    )
+
+    finalized_at: Mapped[datetime | None] = mapped_column(
+        DateTime,
+        nullable=True,
     )
 
     created_at: Mapped[datetime] = mapped_column(
